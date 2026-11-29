@@ -8,13 +8,14 @@
  * 1. Abre https://script.google.com -> "Nuevo proyecto" y pega este código completo.
  * 2. Ve a Configuración del proyecto (engranaje) -> Propiedades del script -> Añadir:
  *      - `GITHUB_TOKEN`: Personal Access Token (Fine-grained) de TU repositorio con permiso Contents: Read/Write (o Actions: Write).
- *      - `GITHUB_REPO`: `usuario/repositorio` (p. ej. `jmercadal-saphir/EnduLink`)
+ *      - `GITHUB_REPO`: `usuario/repositorio` (p. ej. `tu-usuario/EnduLink`)
  *      - `NOTIFY_EMAIL`: el email donde quieres recibir los reportes (se guarda solo en el script, no en el código)
  * 3. Pulsa "Implementar" -> "Nueva implementación" -> Tipo: "Aplicación web":
  *      - Ejecutar como: "Yo"
  *      - Quién tiene acceso: "Cualquier usuario" (Anyone)
  * 4. Copia la URL `https://script.google.com/macros/s/.../exec` y pégala en:
- *      - `BugReportManager.DEFAULT_RELAY_WEBHOOK_URL` (o en Ajustes -> Soporte y Reportes)
+ *      - la app: Ajustes -> Registros y diagnóstico -> "Destino de los reportes de fallos"
+ *        (o, para que sea el de serie, en `BugReportManager.DEFAULT_RELAY_WEBHOOK_URL`)
  *      - Opcionalmente en GitHub Secrets como `BUG_RELAY_WEBHOOK_URL`
  */
 
@@ -25,7 +26,7 @@ function doPost(e) {
     var props = PropertiesService.getScriptProperties();
     var notifyEmail = props.getProperty('NOTIFY_EMAIL') || '';
     var ghToken = props.getProperty('GITHUB_TOKEN') || '';
-    var ghRepo = props.getProperty('GITHUB_REPO') || 'jmercadal-saphir/EnduLink';
+    var ghRepo = props.getProperty('GITHUB_REPO') || '';
 
     // Caso A: Callback de regreso desde GitHub Actions tras terminar el análisis del Agente IA
     if (data && data.mode === 'ai_triage_email') {
@@ -50,7 +51,7 @@ function doPost(e) {
     } catch (_) {}
 
     var dispatched = false;
-    if (ghToken) {
+    if (ghToken && ghRepo) {
       var ghUrl = 'https://api.github.com/repos/' + ghRepo + '/dispatches';
       var ghPayload = {
         event_type: 'user_bug_report',

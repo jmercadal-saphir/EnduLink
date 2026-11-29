@@ -23,11 +23,11 @@ autor original y el resumen de uso y los cierres no se envían a ningún sitio.
    [`scripts/google-apps-script-bug-relay.js`](../scripts/google-apps-script-bug-relay.js).
 3. *Configuración del proyecto* (engranaje) → *Propiedades del script* → añade:
    - `GITHUB_TOKEN`: el token del paso 1
-   - `GITHUB_REPO`: `jmercadal-saphir/EnduLink`
+   - `GITHUB_REPO`: `tu-usuario/EnduLink` (tu repositorio en GitHub)
    - `NOTIFY_EMAIL`: el email donde quieres recibir los avisos (queda solo en el script, no en el código)
 4. *Implementar → Nueva implementación → Aplicación web*. Ejecutar como **Yo**; acceso **Cualquier usuario**.
-5. Copia la URL que termina en `/exec` y pégala en la app: **Ajustes → Soporte y reportes** (dirección del
-   relé). Si quieres que sea la opción por defecto para todos, cámbiala también en
+5. Copia la URL que termina en `/exec` y pégala en la app: **Ajustes → Registros y diagnóstico → Destino de
+   los reportes de fallos**. Si quieres que sea la opción por defecto para todos, cámbiala también en
    `BugReportManager.DEFAULT_RELAY_WEBHOOK_URL`.
 6. (Opcional) En tu repositorio de GitHub, *Settings → Secrets and variables → Actions*, añade
    `BUG_RELAY_WEBHOOK_URL` con esa misma URL (para el correo de vuelta tras el análisis) y `GEMINI_API_KEY`
