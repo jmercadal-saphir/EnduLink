@@ -221,7 +221,7 @@ fun RideFeatureSettingsCards(
         if (ride.callBannerOnTft) {
             SettingsSwitchRow(
                 title = "Llamadas perdidas",
-                subtitle = "\"Llamada perdida de Juan\" unos segundos si no contestas",
+                subtitle = "\"Llamada perdida\" unos segundos si no contestas",
                 checked = ride.missedCallOnTft,
                 onCheckedChange = { v -> updateRide { it.copy(missedCallOnTft = v) } }
             )

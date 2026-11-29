@@ -21,8 +21,13 @@ data class TripStats(
 ) {
     val distanceKm: Double get() = distanceM / 1000.0
 
+    /** Media en movimiento. Nunca supera a la máxima (la máxima se filtra con mediana y podría quedar justo por debajo). */
     val avgMovingKmh: Double
-        get() = if (movingSeconds < 10) 0.0 else distanceKm / (movingSeconds / 3600.0)
+        get() {
+            if (movingSeconds < 10) return 0.0
+            val avg = distanceKm / (movingSeconds / 3600.0)
+            return if (maxSpeedKmh > 0.0) avg.coerceAtMost(maxSpeedKmh) else avg
+        }
 
     fun formatMovingTime(): String {
         val h = movingSeconds / 3600
@@ -52,6 +57,8 @@ class TripComputer(initial: TripStats = TripStats()) {
     private var lastTsMs: Long = 0L
     private var refElevation: Double? = null
     private val recentSpeeds = ArrayDeque<Double>()
+    /** Milisegundos en movimiento aún no sumados a movingSeconds (evita perder fracciones de segundo). */
+    private var movingRemainderMs: Long = 0L
 
     val current: TripStats get() = lock.withLock { stats }
 
@@ -61,6 +68,7 @@ class TripComputer(initial: TripStats = TripStats()) {
         lastTsMs = 0L
         refElevation = null
         recentSpeeds.clear()
+        movingRemainderMs = 0L
     }
 
     /** Devuelve true si las estadísticas han cambiado. */
@@ -86,15 +94,21 @@ class TripComputer(initial: TripStats = TripStats()) {
         var changed = false
         var next = stats
 
-        if (isMoving && stepM >= MIN_STEP_M && impliedKmh <= MAX_PLAUSIBLE_KMH) {
+        // Salto de posición: imposible en absoluto, o muy por encima de lo que marca la velocidad del GPS
+        val isJump = impliedKmh > MAX_PLAUSIBLE_KMH ||
+            (speedKmh >= 0.0 && stepM > 25.0 && impliedKmh > maxOf(speedKmh * 1.5, speedKmh + 30.0))
+
+        if (isMoving && stepM >= MIN_STEP_M && !isJump) {
+            val totalMs = movingRemainderMs + dtMs
+            movingRemainderMs = totalMs % 1000L
             next = next.copy(
                 distanceM = next.distanceM + stepM,
-                movingSeconds = next.movingSeconds + dtMs / 1000L
+                movingSeconds = next.movingSeconds + totalMs / 1000L
             )
             lastCoord = coord
             changed = true
-        } else if (impliedKmh > MAX_PLAUSIBLE_KMH) {
-            // Salto imposible del GPS: lo descartamos y reanclamos la referencia
+        } else if (isJump) {
+            // Salto del GPS: no sumamos esa distancia y reanclamos la referencia en la posición nueva
             lastCoord = coord
         }
         // Parado, o paso < 2 m a muy poca velocidad: no movemos la referencia (se acumula hasta superar 2 m)

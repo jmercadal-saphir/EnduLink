@@ -19,6 +19,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oscar.endulink.trail.GPXRoute
+import kotlin.math.roundToInt
 
 @Composable
 fun RoutesDrawer(
@@ -231,7 +232,7 @@ private fun RouteItemRow(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${route.totalDistanceKm} km · +${route.elevationGainM.toInt()} m",
+                        text = "${formatKmOneDecimal(route.totalDistanceKm)} km ·+${route.elevationGainM.toInt()} m",
                         color = EnduPalette.TextSecondary,
                         fontSize = 11.5.sp,
                         maxLines = 1
@@ -344,3 +345,8 @@ private fun RouteActionIconButton(
     }
 }
 
+
+/** "37.4" en lugar de "37.40018347439234"; sin decimales a partir de 100 km. */
+private fun formatKmOneDecimal(km: Double): String =
+    if (km >= 100) km.roundToInt().toString()
+    else ((km * 10.0).roundToInt() / 10.0).toString().removeSuffix(".0")

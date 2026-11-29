@@ -863,7 +863,7 @@ private fun HudLayoutMiniPreview(layout: HudButtonsLayout) {
         if (layout.groupSlot == slot) list.add("Grupo")
         if (layout.bikeSlot == slot) list.add("Moto")
         if (layout.bugReportSlot == slot) list.add("Bug")
-        if (slot != HudButtonSlot.BOTTOM && layout.gpsSide == slot) list.add("GPS")
+        if (slot != HudButtonSlot.BOTTOM && layout.gpsSide == slot) list.add("Centrar")
         return list
     }
 

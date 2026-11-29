@@ -125,6 +125,30 @@ class TripComputerTest {
         for (i in 0..10) trip.onSample(north(i * 10.0), 600.0, 36.0, 80.0, 5_000_000L + i * 1000L)
         assertEquals(0.0, trip.current.distanceM)
     }
+
+    @Test
+    fun doesNotLoseFractionalSecondsOfMovingTime() {
+        // Muestras cada 1,9 s a 36 km/h (19 m): antes se sumaba 1 s por muestra y la media salía casi el doble
+        val trip = TripComputer()
+        for (i in 0..100) trip.onSample(north(i * 19.0), 600.0, 36.0, 5.0, 6_000_000L + i * 1900L)
+        val s = trip.current
+        assertTrue(s.movingSeconds in 188..190, "tiempo ${s.movingSeconds}")
+        assertTrue(abs(s.avgMovingKmh - 36.0) < 2.0, "media ${s.avgMovingKmh}")
+    }
+
+    @Test
+    fun positionJumpDoesNotInflateAverage() {
+        // Va a 38 km/h y la posición salta 400 m en un segundo: ese tramo no debe contar
+        val trip = TripComputer()
+        var pos = 0.0
+        for (i in 0..60) {
+            pos += if (i == 30) 400.0 else 10.5
+            trip.onSample(north(pos), 600.0, 38.0, 5.0, 7_000_000L + i * 1000L)
+        }
+        val s = trip.current
+        assertTrue(s.distanceM < 700.0, "distancia ${s.distanceM}")
+        assertTrue(s.avgMovingKmh <= s.maxSpeedKmh, "media ${s.avgMovingKmh} > máxima ${s.maxSpeedKmh}")
+    }
 }
 
 class FallDetectorTest {

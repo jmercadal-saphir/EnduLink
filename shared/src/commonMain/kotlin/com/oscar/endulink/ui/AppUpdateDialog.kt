@@ -285,7 +285,10 @@ private fun AppUpdateSectionContent(
                         }
                     }
 
+                    // Solo enseñamos las notas si son de la versión instalada: si la última publicada es
+                    // anterior (p. ej. una versión propia más nueva), sus cambios confunden más que ayudan.
                     val latestNotes = releaseInfo?.releaseNotes
+                        ?.takeIf { releaseInfo?.versionName?.trim()?.removePrefix("v") == currentVersion.trim().removePrefix("v") }
                     if (!latestNotes.isNullOrBlank()) {
                         ReleaseNotesCard(
                             title = "Cambios en v${releaseInfo?.versionName ?: currentVersion}:",
@@ -534,12 +537,31 @@ private fun ReleaseNotesCard(
                 .verticalScroll(rememberScrollState())
         ) {
             Text(
-                text = notes,
+                text = cleanReleaseNotes(notes),
                 color = EnduPalette.TextSecondary,
                 fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
                 lineHeight = 15.sp
             )
         }
     }
 }
+
+/** Convierte el Markdown de las notas de GitHub en texto legible (sin ###, ** ni guiones de lista). */
+internal fun cleanReleaseNotes(markdown: String): String =
+    markdown.lineSequence()
+        .map { it.trimEnd() }
+        .map { line ->
+            val trimmed = line.trimStart()
+            val indent = line.length - trimmed.length
+            val body = when {
+                trimmed.startsWith("#") -> trimmed.trimStart('#').trim().uppercase()
+                trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ") ->
+                    (if (indent >= 2) "   ◦ " else "• ") + trimmed.substring(2).trim()
+                else -> trimmed
+            }
+            body.replace("**", "").replace("__", "").replace("`", "")
+                .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
+        }
+        .joinToString("\n")
+        .replace(Regex("\n{3,}"), "\n\n")
+        .trim()
