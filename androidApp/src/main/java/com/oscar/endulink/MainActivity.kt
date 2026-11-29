@@ -28,6 +28,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Permisos pedidos bajo demanda desde ajustes (p. ej. SMS de emergencia). */
+    private val extraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        if (grants[Manifest.permission.READ_PHONE_STATE] == true) {
+            com.oscar.endulink.ride.PlatformCallObserver.start()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         com.oscar.endulink.ui.EnduController.shared.restartLocation()
@@ -51,6 +60,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         AndroidBikeKeysStorage.appContext = applicationContext
         AndroidAppContext.appContext = applicationContext
+        com.oscar.endulink.ride.AndroidPermissionBridge.requestPermissions = { perms ->
+            extraPermissionLauncher.launch(perms)
+        }
         installUncaughtCrashRecorder()
         AndroidScreenWakeHost.attach(this)
 

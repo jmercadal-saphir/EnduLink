@@ -14,6 +14,12 @@ import com.oscar.endulink.platform.TftNotificationCategory
 import com.oscar.endulink.platform.TftNotificationTextLayout
 import com.oscar.endulink.platform.TftPhoneNotification
 import com.oscar.endulink.platform.getPlatformBatteryStatus
+import com.oscar.endulink.ride.CallPhase
+import com.oscar.endulink.ride.DaylightCalculator
+import com.oscar.endulink.ride.PhoneCallMonitor
+import com.oscar.endulink.ride.RideInfo
+import com.oscar.endulink.ride.RideInfoHub
+import com.oscar.endulink.ride.TftInfoBox
 import com.oscar.endulink.tiles.MapLayer
 import com.oscar.endulink.tiles.TileCoord
 import com.oscar.endulink.tiles.TileMath
@@ -520,8 +526,12 @@ actual class BikeMapRenderer actual constructor(private val tileStore: TileStore
             ?: activeRoute?.points?.firstOrNull()?.coordinate
             ?: GeoCoord(40.4168, -3.7038)
 
-        // Auto-zoom dinámico configurable según velocidad
-        val zoom = config.resolveEffectiveZoom(rider.speedKmh)
+        // Datos de las funciones de ruta v0.5.0 (tiempo, luz, progreso, llamadas, botones...)
+        val ride = RideInfoHub.current
+        val nowMs = System.currentTimeMillis()
+
+        // Auto-zoom dinámico configurable según velocidad (+ ajuste con los botones del manillar)
+        val zoom = (config.resolveEffectiveZoom(rider.speedKmh) + ride.tftZoomOffset).coerceIn(5, 18)
 
         // Orientación: "north" (Norte arriba) o "heading" (Rumbo hacia arriba)
         val heading = if (config.orientation == "north") {
@@ -593,6 +603,12 @@ actual class BikeMapRenderer actual constructor(private val tileStore: TileStore
                     }
                 }
             }
+        }
+
+        // 3b. Modo noche automático: oscurece las teselas muy poco a poco (rutas y HUD se pintan encima)
+        if (ride.nightFactor > 0.005f) {
+            nightPaint.color = android.graphics.Color.argb((ride.nightFactor * 0.42f * 255f).toInt().coerceIn(0, 110), 10, 6, 2)
+            canvas.drawRect(-w * 2f, -h * 2f, w * 2f, h * 2f, nightPaint)
         }
 
         // 4. Polilíneas de rutas y flechas de sentido (cero asignaciones por frame)
@@ -804,16 +820,17 @@ actual class BikeMapRenderer actual constructor(private val tileStore: TileStore
         canvas.drawText("km/h", speedBox.left + 14f + spdTextW + 7f, speedBox.bottom - 16f * boxGrowth, speedUnitPaint)
 
         // 7. HUD de Moto: Altitud (Esquina inferior derecha, siempre visible aunque haya enlace o ruta)
-        val altStr = "${rider.altitudeM.toInt()} m"
+        // Dato configurable del recuadro (Ajustes → Ruta y navegación, o botón del manillar)
+        val (infoLabel, altStr) = tftInfoBoxContent(ride, rider, nowMs)
         val altBoxH = 58f * boxGrowth
         val altBoxW = maxOf(
             146f * (1f + (ts - 1f) * 0.35f),
-            24f + maxOf(textMutedPaint.measureText("ALTITUD"), textPrimaryPaint.measureText(altStr))
+            24f + maxOf(textMutedPaint.measureText(infoLabel), textPrimaryPaint.measureText(altStr))
         )
         val infoBox = RectF(vw - altBoxW - 14f, vh - altBoxH - 14f, vw - 14f, vh - 14f)
         canvas.drawRoundRect(infoBox, 12f, 12f, hudCardPaint)
         canvas.drawRoundRect(infoBox, 12f, 12f, hudBorderPaint)
-        canvas.drawText("ALTITUD", infoBox.left + 12f, infoBox.top + 19f * boxGrowth, textMutedPaint)
+        canvas.drawText(infoLabel, infoBox.left + 12f, infoBox.top + 19f * boxGrowth, textMutedPaint)
         canvas.drawText(altStr, infoBox.left + 12f, infoBox.bottom - 12f * boxGrowth, textPrimaryPaint)
 
         // 8. HUD de Moto: Batería y Hora del móvil en tiempo real (Esquina superior derecha)
@@ -900,6 +917,26 @@ actual class BikeMapRenderer actual constructor(private val tileStore: TileStore
         }
         canvas.drawText(pctStr, textX, pillBaselineY, batteryTextPaint)
 
+        // 8b. Temperatura actual (a la izquierda de la hora)
+        var topRowLeft = clockBox.left
+        val tftWeather = ride.weather?.takeIf { ride.settings.showWeather && it.ageMinutes(nowMs) < 3 * 60 }
+        if (tftWeather != null) {
+            val tempStr = "${tftWeather.roundedTemp}°"
+            val tempW = maxOf(52f, batteryTextPaint.measureText(tempStr) + 18f)
+            val tempBox = RectF(clockBox.left - 8f - tempW, 12f, clockBox.left - 8f, topPillBottom)
+            canvas.drawRoundRect(tempBox, 10f, 10f, hudCardPaint)
+            canvas.drawRoundRect(tempBox, 10f, 10f, hudBorderPaint)
+            val oldColor = batteryTextPaint.color
+            batteryTextPaint.color = when {
+                tftWeather.temperatureC <= 3.0 -> android.graphics.Color.rgb(100, 200, 255)
+                tftWeather.temperatureC >= 32.0 -> android.graphics.Color.rgb(255, 140, 60)
+                else -> android.graphics.Color.WHITE
+            }
+            canvas.drawText(tempStr, tempBox.left + (tempW - batteryTextPaint.measureText(tempStr)) * 0.5f, pillBaselineY, batteryTextPaint)
+            batteryTextPaint.color = oldColor
+            topRowLeft = tempBox.left
+        }
+
         // 9. HUD de Moto: Resumen de Enlace / Ruta / GPX (Esquina superior izquierda, sin instrucciones de giro)
         val hasRoadTiming = remainingKm != null && remainingKm > 0.0 && remainingMinutes != null
         val hasGpxRemaining = !hasRoadTiming && remainingKm != null && (remainingKm > 0.0 || routeTypeLabel == "TRACK")
@@ -911,6 +948,10 @@ actual class BikeMapRenderer actual constructor(private val tileStore: TileStore
                 val kmStr = "${(remainingKm * 10.0).roundToInt() / 10.0} km"
                 val durStr = formatTftDuration(remainingMinutes)
                 "$kind · Llegada $etaStr" to "$kmStr · $durStr"
+            } else if (ride.progress != null) {
+                // Con la barra de progreso: "20 / 100 km · 20 %"
+                val p = ride.progress
+                "GPX · PROGRESO" to "${p.label} · ${p.percent} %"
             } else {
                 val remStr = "${((remainingKm ?: 0.0) * 10.0).roundToInt() / 10.0} km"
                 "GPX · RESTAN" to remStr
@@ -919,7 +960,7 @@ actual class BikeMapRenderer actual constructor(private val tileStore: TileStore
                 if (hasRoadTiming) 244f else 156f,
                 maxOf(speedUnitPaint.measureText(topNavLine), textPrimaryPaint.measureText(mainNavLine)) + 24f
             )
-            val navRight = minOf(clockBox.left - 10f, 14f + neededNavW)
+            val navRight = minOf(topRowLeft - 10f, 14f + neededNavW)
             val navBox = RectF(14f, 12f, navRight, navBoxBottom)
             canvas.drawRoundRect(navBox, 10f, 10f, hudCardPaint)
             canvas.drawRoundRect(navBox, 10f, 10f, hudBorderPaint)
@@ -1085,11 +1126,232 @@ actual class BikeMapRenderer actual constructor(private val tileStore: TileStore
             }
         }
 
+        // 9f. Funciones de ruta v0.5.0: progreso, luz, lluvia, pendiente, llamadas, avisos y alarma de caída
+        val offTrackWarningShown = config.showGpxOffTrackWarning && gpxOffTrackMeters != null && gpxOffTrackMeters >= gpxWarnThreshold
+        val groupBadgeShown = groupActiveCount > 0 && config.showGroupHudBadgeOnTft
+        drawRideOverlays(
+            canvas = canvas,
+            vw = vw,
+            vh = vh,
+            ts = ts,
+            ride = ride,
+            nowMs = nowMs,
+            rightStackTop = (if (groupBadgeShown) grpBox.bottom else topPillBottom) + 6f,
+            bannerTop = maxOf(navBoxBottom, topPillBottom, alertBannerBottomVw) + 8f,
+            bottomSlotLeft = speedBox.right + 10f,
+            bottomSlotRight = infoBox.left - 10f,
+            bottomSlotFree = !offTrackWarningShown,
+            boxGrowth = boxGrowth
+        )
+
         canvas.restore()
 
         // 10. BlackEdges (Márgenes negros de 4px arriba y abajo requeridos por el escalador Carbit EasyConn)
         canvas.drawRect(0f, 0f, w, 4f, blackEdgePaint)
         canvas.drawRect(0f, h - 4f, w, h, blackEdgePaint)
+    }
+
+    // ------------------------------------------------------------------ Funciones de ruta v0.5.0
+
+    private val nightPaint = Paint()
+    private val rideFillPaint = Paint().apply { style = Paint.Style.FILL; isAntiAlias = true }
+    private val rideStrokePaint = Paint().apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; isAntiAlias = true }
+    private val rideTextPaint = Paint().apply {
+        isAntiAlias = true
+        color = android.graphics.Color.WHITE
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+    }
+    private val rideRect = RectF()
+
+    /** Contenido del recuadro inferior derecho según el ajuste elegido. */
+    private fun tftInfoBoxContent(ride: RideInfo, rider: RiderTelemetry, nowMs: Long): Pair<String, String> {
+        return when (ride.settings.tftInfoBox) {
+            TftInfoBox.ALTITUDE -> "ALTITUD" to "${rider.altitudeM.toInt()} m"
+            TftInfoBox.TRIP_KM -> "PARCIAL" to "${(ride.trip.distanceKm * 10.0).roundToInt() / 10.0} km"
+            TftInfoBox.AVG_SPEED -> "MEDIA" to "${ride.trip.avgMovingKmh.roundToInt()} km/h"
+            TftInfoBox.DAYLIGHT -> {
+                val mins = ride.daylight?.daylightMinutesLeft
+                "LUZ RESTANTE" to if (mins != null) DaylightCalculator.formatRemaining(mins) else "Noche"
+            }
+            TftInfoBox.TEMPERATURE -> {
+                val w = ride.weather?.takeIf { it.ageMinutes(nowMs) < 3 * 60 }
+                "TEMPERATURA" to (w?.let { "${it.roundedTemp} °C" } ?: "--")
+            }
+        }
+    }
+
+    private fun ridePill(canvas: Canvas, l: Float, t: Float, r: Float, b: Float, radius: Float, bg: Int, border: Int?) {
+        rideRect.set(l, t, r, b)
+        rideFillPaint.color = bg
+        canvas.drawRoundRect(rideRect, radius, radius, rideFillPaint)
+        if (border != null) {
+            rideStrokePaint.color = border
+            rideStrokePaint.strokeWidth = 1.6f
+            canvas.drawRoundRect(rideRect, radius, radius, rideStrokePaint)
+        }
+    }
+
+    private fun lerpArgb(a: Int, b: Int, t: Float): Int {
+        val f = t.coerceIn(0f, 1f)
+        fun ch(shift: Int) = ((((a shr shift) and 0xFF) + ((((b shr shift) and 0xFF) - ((a shr shift) and 0xFF)) * f)).toInt()).coerceIn(0, 255)
+        return android.graphics.Color.rgb(ch(16), ch(8), ch(0))
+    }
+
+    private fun ellipsize(text: String, paint: Paint, maxW: Float): String {
+        if (paint.measureText(text) <= maxW) return text
+        var end = text.length
+        while (end > 1 && paint.measureText(text.substring(0, end) + "…") > maxW) end--
+        return text.substring(0, end) + "…"
+    }
+
+    private fun drawRideOverlays(
+        canvas: Canvas,
+        vw: Float,
+        vh: Float,
+        ts: Float,
+        ride: RideInfo,
+        nowMs: Long,
+        rightStackTop: Float,
+        bannerTop: Float,
+        bottomSlotLeft: Float,
+        bottomSlotRight: Float,
+        bottomSlotFree: Boolean,
+        boxGrowth: Float
+    ) {
+        val s = ride.settings
+        val orange = android.graphics.Color.rgb(255, 107, 0)
+
+        // a) Barra de progreso del track arriba del todo
+        ride.progress?.let { p ->
+            val x0 = 14f
+            val x1 = vw - 14f
+            val y = 8f
+            val doneX = x0 + (x1 - x0) * p.fraction
+            rideStrokePaint.strokeWidth = 3f
+            rideStrokePaint.color = android.graphics.Color.argb(230, 80, 88, 100)
+            canvas.drawLine(x0, y, x1, y, rideStrokePaint)
+            rideStrokePaint.color = orange
+            canvas.drawLine(x0, y, doneX, y, rideStrokePaint)
+            rideStrokePaint.strokeWidth = 2f
+            for (m in p.markers) {
+                val mx = x0 + (x1 - x0) * m.fraction
+                rideStrokePaint.color = m.argb.toInt()
+                canvas.drawLine(mx, y - 3f, mx, y + 3f, rideStrokePaint)
+            }
+            rideFillPaint.color = android.graphics.Color.WHITE
+            canvas.drawCircle(doneX, y, 4.2f, rideFillPaint)
+            rideStrokePaint.color = if (p.isOffTrack) android.graphics.Color.rgb(255, 214, 10) else orange
+            rideStrokePaint.strokeWidth = 1.8f
+            canvas.drawCircle(doneX, y, 4.2f, rideStrokePaint)
+        }
+
+        // b) Columna derecha: en llamada, luz que queda, lluvia
+        val pillH = 26f * (1f + (ts - 1f) * 0.4f)
+        rideTextPaint.textSize = 12.5f * ts
+        val pillRight = vw - 14f
+        var stackY = rightStackTop
+        fun rightPill(text: String, textColor: Int, bg: Int, border: Int?) {
+            val tw = rideTextPaint.measureText(text)
+            val left = pillRight - tw - 18f
+            ridePill(canvas, left, stackY, pillRight, stackY + pillH, 8f, bg, border)
+            rideTextPaint.color = textColor
+            canvas.drawText(text, left + 9f, stackY + pillH * 0.5f + rideTextPaint.textSize * 0.36f, rideTextPaint)
+            stackY += pillH + 5f
+        }
+        val card = android.graphics.Color.argb(225, 22, 26, 34)
+        val cardBorder = android.graphics.Color.argb(160, 48, 54, 61)
+
+        val call = ride.call
+        if (s.callBannerOnTft && s.inCallTimerOnTft && call.phase == CallPhase.IN_CALL) {
+            rightPill("📞 En llamada ${PhoneCallMonitor.formatDuration(call.inCallSinceMs, nowMs)}", android.graphics.Color.WHITE, android.graphics.Color.argb(235, 25, 120, 55), null)
+        }
+        val daylight = ride.daylight
+        if (s.showDaylight && daylight != null && daylight.isWarning) {
+            val mins = daylight.minutesToSunset ?: 0
+            val color = lerpArgb(android.graphics.Color.WHITE, android.graphics.Color.rgb(255, 176, 32), daylight.warningProgress)
+            rightPill(if (mins > 0) "☀ ${DaylightCalculator.formatRemaining(mins)}" else "🌙 Anochece", color, card, cardBorder)
+        }
+        val weather = ride.weather
+        if (s.showRainWarning && weather != null && weather.ageMinutes(nowMs) <= 90) {
+            weather.rainEtaAt(nowMs)?.takeIf { it <= 120 }?.let { eta ->
+                rightPill(if (eta <= 0) "🌧 Lloviendo" else "🌧 Lluvia en $eta min", android.graphics.Color.rgb(120, 190, 255), card, android.graphics.Color.argb(200, 10, 132, 255))
+            }
+        }
+
+        // c) Pendiente que viene (franja inferior central, si no está el aviso de fuera del track)
+        ride.slope?.let { slope ->
+            if (bottomSlotFree && bottomSlotRight > bottomSlotLeft + 110f) {
+                val sh = 42f * boxGrowth
+                val top = vh - sh - 14f
+                val bg = if (slope.isUphill) android.graphics.Color.argb(240, 170, 100, 0) else android.graphics.Color.argb(240, 0, 90, 170)
+                ridePill(canvas, bottomSlotLeft, top, bottomSlotRight, top + sh, 10f, bg, android.graphics.Color.argb(120, 255, 255, 255))
+                rideTextPaint.textSize = 15f * ts.coerceAtMost(1.25f)
+                rideTextPaint.color = android.graphics.Color.WHITE
+                val txt = ellipsize("⛰ ${slope.phoneText}", rideTextPaint, bottomSlotRight - bottomSlotLeft - 16f)
+                val tw = rideTextPaint.measureText(txt)
+                canvas.drawText(txt, (bottomSlotLeft + bottomSlotRight - tw) * 0.5f, top + sh * 0.5f + rideTextPaint.textSize * 0.36f, rideTextPaint)
+            }
+        }
+
+        // d) Llamada entrante (se queda mientras suena) y llamada perdida
+        val bannerLeft = 14f
+        val bannerRight = vw - 14f
+        if (s.callBannerOnTft && call.phase == CallPhase.RINGING) {
+            val bh = 64f
+            val pulse = (nowMs / 500L) % 2L == 0L
+            ridePill(canvas, bannerLeft, bannerTop, bannerRight, bannerTop + bh, 12f, android.graphics.Color.argb(248, 20, 130, 55),
+                if (pulse) android.graphics.Color.WHITE else android.graphics.Color.rgb(140, 255, 170))
+            rideTextPaint.textSize = 13f
+            rideTextPaint.color = android.graphics.Color.rgb(200, 255, 210)
+            canvas.drawText("📞 LLAMADA ENTRANTE", bannerLeft + 14f, bannerTop + 22f, rideTextPaint)
+            rideTextPaint.textSize = 21f
+            rideTextPaint.color = android.graphics.Color.WHITE
+            val name = ellipsize(call.callerName?.takeIf { it.isNotBlank() } ?: "Llamando…", rideTextPaint, bannerRight - bannerLeft - 28f)
+            canvas.drawText(name, bannerLeft + 14f, bannerTop + bh - 13f, rideTextPaint)
+        } else if (s.callBannerOnTft && s.missedCallOnTft) {
+            PhoneCallMonitor.visibleMissed(call, nowMs)?.let { from ->
+                val bh = 52f
+                ridePill(canvas, bannerLeft, bannerTop, bannerRight, bannerTop + bh, 12f, android.graphics.Color.argb(245, 150, 30, 30), android.graphics.Color.rgb(255, 120, 110))
+                rideTextPaint.textSize = 12f
+                rideTextPaint.color = android.graphics.Color.rgb(255, 200, 195)
+                canvas.drawText("LLAMADA PERDIDA", bannerLeft + 14f, bannerTop + 19f, rideTextPaint)
+                rideTextPaint.textSize = 17f
+                rideTextPaint.color = android.graphics.Color.WHITE
+                canvas.drawText(ellipsize(from, rideTextPaint, bannerRight - bannerLeft - 28f), bannerLeft + 14f, bannerTop + bh - 11f, rideTextPaint)
+            }
+        }
+
+        // e) Confirmación breve de botones del manillar / "ESTOY BIEN"
+        ride.tftToast?.takeIf { it.isActive(nowMs) }?.let { toast ->
+            rideTextPaint.textSize = 20f * ts.coerceAtMost(1.25f)
+            rideTextPaint.color = android.graphics.Color.WHITE
+            val tw = rideTextPaint.measureText(toast.text)
+            val bw = tw + 36f
+            val bh = 48f
+            val left = (vw - bw) * 0.5f
+            val top = vh * 0.40f
+            ridePill(canvas, left, top, left + bw, top + bh, 12f, android.graphics.Color.argb(240, 22, 26, 34), toast.argb.toInt())
+            canvas.drawText(toast.text, left + 18f, top + bh * 0.5f + rideTextPaint.textSize * 0.36f, rideTextPaint)
+        }
+
+        // f) Alarma de caída (por encima de todo)
+        ride.fallAlert?.let { alert ->
+            val bw = (vw - 60f).coerceAtMost(460f)
+            val bh = 156f
+            val left = (vw - bw) * 0.5f
+            val top = (vh - bh) * 0.45f
+            val flash = (nowMs / 400L) % 2L == 0L
+            ridePill(canvas, left, top, left + bw, top + bh, 16f,
+                if (flash) android.graphics.Color.argb(250, 200, 20, 30) else android.graphics.Color.argb(250, 150, 10, 20), android.graphics.Color.WHITE)
+            fun centered(text: String, size: Float, y: Float) {
+                rideTextPaint.textSize = size
+                rideTextPaint.color = android.graphics.Color.WHITE
+                canvas.drawText(text, left + (bw - rideTextPaint.measureText(text)) * 0.5f, y, rideTextPaint)
+            }
+            centered("¿TE HAS CAÍDO?", 24f, top + 36f)
+            centered("Toca la pantalla o pulsa un botón para cancelar", 13f, top + 64f)
+            centered("${alert.secondsLeft} s", 44f, top + bh - 22f)
+        }
     }
 
     private fun drawPhoneNotificationBanner(

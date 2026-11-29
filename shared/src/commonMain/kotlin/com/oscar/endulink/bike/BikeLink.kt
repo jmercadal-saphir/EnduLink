@@ -43,6 +43,10 @@ interface BikeEvents {
     fun log(line: String)
     fun state(state: BikeState)
     fun gone(why: String)
+    /** Pulsación de tecla del manillar o toque en la pantalla del TFT. */
+    fun input(input: BikeInput) {}
+    /** Mensaje del cuadro sin interpretar (se guarda en el registro de ruta para investigarlo). */
+    fun bikeMessage(command: UInt, body: ByteArray) {}
 }
 
 class BikeLink(
@@ -341,6 +345,8 @@ class BikeLink(
             }
             Pxc.hudIcons, Pxc.weather, Pxc.extra0740 -> {
                 once("c${asked.command}") { "La moto reporta 0x${asked.command.toString(16)}" }
+                // Guardamos el contenido para averiguar qué manda el cuadro (¿rpm, temperatura...?)
+                events.bikeMessage(asked.command, asked.body)
                 Pxc.write(socket, reply)
             }
             Pxc.encrypt -> {
@@ -433,6 +439,7 @@ class BikeLink(
                         val input = BikeInput.parse(asked.body)
                         if (input != null) {
                             events.log("Pulsación táctil/tecla TFT: $input")
+                            events.input(input)
                         }
                     }
                     Rv.shell -> {

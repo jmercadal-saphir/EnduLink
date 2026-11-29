@@ -21,7 +21,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 import com.oscar.endulink.group.GroupMember
 import com.oscar.endulink.platform.AppUpdateManager
+import com.oscar.endulink.platform.PlatformAppUpdater
 import com.oscar.endulink.platform.PlatformBackHandler
+import com.oscar.endulink.ride.RideInfoHub
 import com.oscar.endulink.platform.PlatformToastCenter
 import com.oscar.endulink.platform.closeApp
 import com.oscar.endulink.platform.rememberPlatformSafeAreaPadding
@@ -147,6 +149,17 @@ fun App() {
     var mapPickTarget by remember { mutableStateOf(MapPickTarget.DESTINATION) }
     var pickingAddress by remember { mutableStateOf<String?>(null) }
     var showElevationSheet by remember { mutableStateOf(false) }
+    var showRideInfoSheet by remember { mutableStateOf(false) }
+    var showWhatsNew by remember { mutableStateOf(false) }
+    val rideInfo by RideInfoHub.state.collectAsState()
+    val currentAppVersion = remember { PlatformAppUpdater.getAppVersionName() }
+    // Novedades: se abren solas una vez al arrancar tras actualizar
+    LaunchedEffect(currentAppVersion) {
+        val base = Changelog.baseVersion(currentAppVersion)
+        if (Changelog.entryFor(base) != null && displaySettings.lastSeenChangelogVersion != base) {
+            showWhatsNew = true
+        }
+    }
     var showSaveRecordingDialog by remember { mutableStateOf(false) }
     var pendingRecordingStats by remember { mutableStateOf(Triple(0.0, 0.0, 0L)) }
     var showSettingsScreen by remember { mutableStateOf(false) }
@@ -208,7 +221,13 @@ fun App() {
     var lastBackPressTime by remember { mutableStateOf(0L) }
     PlatformBackHandler(enabled = true) {
         when {
+            rideInfo.fallAlert != null -> controller.rideFeatures.cancelFallAlarm()
+            showWhatsNew -> {
+                showWhatsNew = false
+                controller.updateAppDisplaySettings { it.copy(lastSeenChangelogVersion = Changelog.baseVersion(currentAppVersion)) }
+            }
             showSettingsScreen -> showSettingsScreen = false
+            showRideInfoSheet -> showRideInfoSheet = false
             showLayersPanel -> showLayersPanel = false
             showSearchSheet -> {
                 isSearchingForStop = false
@@ -286,6 +305,8 @@ fun App() {
                     isOffGpxTrack = isOffGpxTrack,
                     isPickingOnMap = isPickingOnMap,
                     displaySettings = displaySettings,
+                    // Modo noche automático: oscurece el mapa base muy poco a poco al anochecer
+                    nightFactor = rideInfo.nightFactor,
                     onSelectWaypoint = { wpt ->
                         selectedGroupMemberId = null
                         routeForDetailId = null
@@ -499,8 +520,31 @@ fun App() {
                         showPlatformToast("Aviso fuera de GPX desactivado (reactívalo en Ajustes o Moto)")
                     },
                     displaySettings = displaySettings,
-                    hasUpdateAvailable = hasUpdateAvailable
+                    hasUpdateAvailable = hasUpdateAvailable,
+                    rideInfo = rideInfo,
+                    onOpenRideInfo = { showRideInfoSheet = true },
+                    onRecenter = { controller.recenterMap() }
                 )
+
+                // Hoja "Tiempo y viaje" (tiempo actual, luz y ordenador de viaje)
+                if (showRideInfoSheet) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(30f)
+                            .background(Color.Black.copy(alpha = 0.35f))
+                            .clickableNoRipple { showRideInfoSheet = false }
+                    )
+                    RideInfoSheet(
+                        rideInfo = rideInfo,
+                        onResetTrip = {
+                            controller.rideFeatures.resetTrip()
+                            showPlatformToast("Ordenador de viaje a cero")
+                        },
+                        onClose = { showRideInfoSheet = false },
+                        modifier = compactSheetModifier.zIndex(31f)
+                    )
+                }
 
                 // Panel flotante selector de Capas (Carreteras, Satélite, Trail OSM, IGN Topo)
                 if (showLayersPanel) {
@@ -1162,9 +1206,40 @@ fun App() {
                         },
                         onUpdateAvailabilityChanged = { available -> hasUpdateAvailable = available },
                         onClose = { showSettingsScreen = false },
+                        rideFeatures = controller.rideFeatures,
+                        onOpenWhatsNew = { showWhatsNew = true },
                         modifier = Modifier
                             .fillMaxSize()
                             .zIndex(40f)
+                    )
+                }
+
+                // Novedades de la versión (se abre sola una vez tras actualizar, y desde Ajustes)
+                if (showWhatsNew) {
+                    WhatsNewScreen(
+                        currentVersion = currentAppVersion,
+                        onClose = {
+                            showWhatsNew = false
+                            controller.updateAppDisplaySettings {
+                                it.copy(lastSeenChangelogVersion = Changelog.baseVersion(currentAppVersion))
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(45f)
+                    )
+                }
+
+                // Alarma de caída a pantalla completa (por encima de todo)
+                rideInfo.fallAlert?.let { alert ->
+                    FallAlarmOverlay(
+                        secondsLeft = alert.secondsLeft,
+                        totalSeconds = alert.totalSeconds,
+                        onCancel = { controller.rideFeatures.cancelFallAlarm() },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(60f)
+                            .clickableNoRipple { }
                     )
                 }
 

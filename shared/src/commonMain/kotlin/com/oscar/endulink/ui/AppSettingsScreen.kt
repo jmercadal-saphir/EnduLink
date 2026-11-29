@@ -42,6 +42,8 @@ fun AppSettingsScreen(
     onOpenBugReport: () -> Unit = {},
     onUpdateAvailabilityChanged: (Boolean) -> Unit = {},
     onClose: () -> Unit,
+    rideFeatures: RideFeaturesController? = null,
+    onOpenWhatsNew: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
@@ -443,6 +445,18 @@ fun AppSettingsScreen(
                     }
 
                     // ------------------------------------------
+                    // FUNCIONES NUEVAS v0.5.0 (tiempo, luz, ruta, llamadas, voz, caída, botones, registros)
+                    // ------------------------------------------
+                    if (rideFeatures != null) {
+                        RideFeatureSettingsCards(
+                            settings = settings,
+                            onUpdateSettings = onUpdateSettings,
+                            rideFeatures = rideFeatures,
+                            onOpenWhatsNew = onOpenWhatsNew
+                        )
+                    }
+
+                    // ------------------------------------------
                     // TARJETA 5: SOPORTE Y REPORTES (IA)
                     // ------------------------------------------
                     SupportBugReportSectionCard(
@@ -643,7 +657,7 @@ private fun PreviewTelemetryCol(
 }
 
 @Composable
-private fun SettingsSectionCard(
+internal fun SettingsSectionCard(
     title: String,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -670,7 +684,7 @@ private fun SettingsSectionCard(
 }
 
 @Composable
-private fun SettingsSwitchRow(
+internal fun SettingsSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -710,7 +724,7 @@ private fun SettingsSwitchRow(
 }
 
 @Composable
-private fun SettingsChoiceChip(
+internal fun SettingsChoiceChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -829,7 +843,7 @@ private fun HudLayoutSettingsCard(
         HudSlotConfigRow("Reportar Bug", layout.bugReportSlot, actionSlots) { onUpdateLayout(layout.copy(bugReportSlot = it)) }
         HudSlotConfigRow("Brújula", layout.compassSlot, sideOnlySlots) { onUpdateLayout(layout.copy(compassSlot = it)) }
         HudSlotConfigRow("Zoom + / -", layout.zoomSlot, sideOnlySlots) { onUpdateLayout(layout.copy(zoomSlot = it)) }
-        HudSlotConfigRow("Centrar GPS", layout.gpsSide, gpsSlots) { onUpdateLayout(layout.copy(gpsSide = it)) }
+        HudSlotConfigRow("Botón Centrar (al perder el centrado)", layout.gpsSide, gpsSlots) { onUpdateLayout(layout.copy(gpsSide = it)) }
     }
 }
 

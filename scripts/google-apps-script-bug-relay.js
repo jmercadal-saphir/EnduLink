@@ -2,14 +2,14 @@
  * Puente gratuito Google Apps Script para EnduLink:
  * - Recibe los reportes desde la app Android/iOS (sin meter ningún token secreto en la app).
  * - Dispara el workflow `triage-bug-report.yml` en GitHub mediante `repository_dispatch`.
- * - Envía el email formateado a laitaodev@gmail.com cuando el Agente IA termina (o si falla el dispatch).
+ * - Envía el email formateado a NOTIFY_EMAIL cuando el Agente IA termina (o si falla el dispatch).
  *
- * CONFIGURACIÓN EN 2 MINUTOS:
+ * CONFIGURACIÓN EN 2 MINUTOS (guía completa en docs/configurar-reportes-y-registros.md):
  * 1. Abre https://script.google.com -> "Nuevo proyecto" y pega este código completo.
  * 2. Ve a Configuración del proyecto (engranaje) -> Propiedades del script -> Añadir:
- *      - `GITHUB_TOKEN`: Personal Access Token (Fine-grained) de tu repo `laita-dev/EnduLink` con permiso Contents: Read/Write (o Actions: Write).
- *      - `GITHUB_REPO`: `laita-dev/EnduLink`
- *      - `NOTIFY_EMAIL`: `laitaodev@gmail.com`
+ *      - `GITHUB_TOKEN`: Personal Access Token (Fine-grained) de TU repositorio con permiso Contents: Read/Write (o Actions: Write).
+ *      - `GITHUB_REPO`: `usuario/repositorio` (p. ej. `jmercadal-saphir/EnduLink`)
+ *      - `NOTIFY_EMAIL`: el email donde quieres recibir los reportes (se guarda solo en el script, no en el código)
  * 3. Pulsa "Implementar" -> "Nueva implementación" -> Tipo: "Aplicación web":
  *      - Ejecutar como: "Yo"
  *      - Quién tiene acceso: "Cualquier usuario" (Anyone)
@@ -23,9 +23,9 @@ function doPost(e) {
     var raw = (e && e.postData && e.postData.contents) ? e.postData.contents : '{}';
     var data = JSON.parse(raw);
     var props = PropertiesService.getScriptProperties();
-    var notifyEmail = props.getProperty('NOTIFY_EMAIL') || 'laitaodev@gmail.com';
+    var notifyEmail = props.getProperty('NOTIFY_EMAIL') || '';
     var ghToken = props.getProperty('GITHUB_TOKEN') || '';
-    var ghRepo = props.getProperty('GITHUB_REPO') || 'laita-dev/EnduLink';
+    var ghRepo = props.getProperty('GITHUB_REPO') || 'jmercadal-saphir/EnduLink';
 
     // Caso A: Callback de regreso desde GitHub Actions tras terminar el análisis del Agente IA
     if (data && data.mode === 'ai_triage_email') {
@@ -85,6 +85,7 @@ function doPost(e) {
 }
 
 function sendAiTriageEmail(email, data) {
+  if (!email) return; // Sin NOTIFY_EMAIL configurado no se envía correo
   var isDup = data.actionType === 'deduplicated_comment';
   var prefix = isDup ? '[EnduLink · Reporte agrupado #' : '[EnduLink · Nuevo Issue #';
   var subject = prefix + (data.issueNumber || '?') + '] ' + (data.cleanTitle || 'Reporte');
@@ -114,6 +115,7 @@ function sendAiTriageEmail(email, data) {
 }
 
 function sendFallbackDirectEmail(email, report) {
+  if (!email) return;
   var title = report.userTitle || (report.category || 'Reporte');
   var subject = '[EnduLink · Reporte directo] ' + title;
   var body =

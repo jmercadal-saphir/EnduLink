@@ -30,6 +30,7 @@ import com.oscar.endulink.group.GroupTftLayout
 import com.oscar.endulink.group.RiderStatus
 import com.oscar.endulink.group.SharedGroupTrack
 import com.oscar.endulink.platform.RiderTelemetry
+import com.oscar.endulink.ride.RideInfo
 import com.oscar.endulink.trail.AppDisplaySettings
 import com.oscar.endulink.trail.CalculatedRoadRoute
 import com.oscar.endulink.trail.GPXRoute
@@ -119,6 +120,9 @@ fun HudOverlay(
     onDisableGpxOffTrackWarning: () -> Unit = {},
     displaySettings: AppDisplaySettings = AppDisplaySettings(),
     hasUpdateAvailable: Boolean = false,
+    rideInfo: RideInfo = RideInfo(),
+    onOpenRideInfo: () -> Unit = {},
+    onRecenter: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(
@@ -163,6 +167,8 @@ fun HudOverlay(
             showGpxOffTrackWarning = showGpxOffTrackWarning,
             displaySettings = displaySettings,
             hasUpdateAvailable = hasUpdateAvailable,
+            rideInfo = rideInfo,
+            onOpenRideInfo = onOpenRideInfo,
             fontScale = fontScale,
             cardFontScale = cardFontScale,
             bannerFontScale = bannerFontScale,
@@ -257,8 +263,23 @@ fun HudOverlay(
         )
 
         // ==========================================
-        // 3. ZONA INFERIOR: Tarjeta de Track/Destino + Barra de Control
+        // 3. ZONA INFERIOR: Botón Centrar + Tarjeta de Track/Destino + Barra de Control
         // ==========================================
+        val showRecenter = followMode == MapFollowMode.FREE && rider.coordinate != null && !isPickingOnMap
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .widthIn(max = overlayMaxWidth)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+        if (showRecenter) {
+            HudRecenterButton(
+                onRecenter = onRecenter,
+                fontScale = fontScale,
+                modifier = Modifier.align(if (hudLayout.gpsSide == HudButtonSlot.LEFT) Alignment.Start else Alignment.End)
+            )
+        }
         HudBottomSection(
             trackProgress = trackProgress,
             bikeState = bikeState,
@@ -311,11 +332,9 @@ fun HudOverlay(
             onConfirmPickAsStop = onConfirmPickAsStop,
             onCancelPickOnMap = onCancelPickOnMap,
             onOpenGroupSheet = onOpenGroupSheet,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .widthIn(max = overlayMaxWidth)
-                .fillMaxWidth()
+            modifier = Modifier.fillMaxWidth()
         )
+        }
     }
 }
 
@@ -339,6 +358,8 @@ private fun HudTopSection(
     showGpxOffTrackWarning: Boolean,
     displaySettings: AppDisplaySettings,
     hasUpdateAvailable: Boolean,
+    rideInfo: RideInfo,
+    onOpenRideInfo: () -> Unit,
     fontScale: Float,
     cardFontScale: Float,
     bannerFontScale: Float,
@@ -485,6 +506,9 @@ private fun HudTopSection(
                         }
                     }
                 }
+
+                // Temperatura, luz que queda y lluvia (toca para ver el tiempo y el ordenador de viaje)
+                RideInfoChipsRow(rideInfo = rideInfo, fontScale = fontScale, onClick = onOpenRideInfo)
             }
 
             // Tira de Telemetría (Durante Navegación o siempre visible según ajuste)
@@ -497,8 +521,29 @@ private fun HudTopSection(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(EnduPalette.Surface.copy(alpha = 0.95f))
+                        .clickable { onOpenRideInfo() }
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
+                    // Barra de progreso del track: "20 / 100 km" · punto que avanza · "20 %"
+                    rideInfo.progress?.let { prog ->
+                        RouteProgressBar(
+                            progress = prog,
+                            elevationStyle = rideInfo.settings.progressBarElevationStyle,
+                            fontScale = fontScale
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+                    // Pendiente que viene: "Rampa 18 % en 200 m"
+                    rideInfo.slope?.let { slope ->
+                        Text(
+                            text = "⛰ ${slope.phoneText}",
+                            color = if (slope.isUphill) EnduPalette.Warning else EnduPalette.AccentBlue,
+                            fontSize = (12.5f * fontScale.coerceAtMost(1.5f)).sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -851,8 +896,7 @@ private fun HudSideControlsColumn(
         (layout.waypointsSlot == slot) ||
         (layout.groupSlot == slot) ||
         (layout.bikeSlot == slot) ||
-        (layout.bugReportSlot == slot) ||
-        (layout.gpsSide == slot)
+        (layout.bugReportSlot == slot)
     if (!hasItems) return
 
     Column(
@@ -1016,26 +1060,36 @@ private fun HudSideControlsColumn(
             }
         }
 
-        if (layout.gpsSide == slot) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(sideBtnSize)
-                    .clip(CircleShape)
-                    .background(if (followMode != MapFollowMode.FREE) EnduPalette.Accent else EnduPalette.Surface.copy(alpha = 0.92f))
-                    .border(
-                        width = 1.dp,
-                        color = if (followMode != MapFollowMode.FREE) EnduPalette.Accent else EnduPalette.Outline,
-                        shape = CircleShape
-                    )
-                    .clickable { onToggleFollowMode() }
-            ) {
-                LocationCrosshairIcon(
-                    followMode = followMode,
-                    color = if (followMode != MapFollowMode.FREE) Color.White else EnduPalette.TextPrimary
-                )
-            }
-        }
+        // El antiguo botón redondo de la mira GPS se sustituye por el botón "Centrar" estilo Google Maps,
+        // que solo aparece cuando se ha perdido el centrado (ver HudRecenterButton).
+    }
+}
+
+/** Botón "Centrar" estilo Google Maps: solo visible cuando el mapa ha perdido el centrado. */
+@Composable
+internal fun HudRecenterButton(
+    onRecenter: () -> Unit,
+    fontScale: Float,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .height(46.dp)
+            .clip(RoundedCornerShape(23.dp))
+            .background(EnduPalette.Surface.copy(alpha = 0.97f))
+            .border(1.5.dp, EnduPalette.AccentBlue, RoundedCornerShape(23.dp))
+            .clickable { onRecenter() }
+            .padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        LocationCrosshairIcon(followMode = MapFollowMode.FOLLOW_HEADING, color = EnduPalette.AccentBlue)
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = "Centrar",
+            color = EnduPalette.AccentBlue,
+            fontSize = (15f * fontScale.coerceAtMost(1.3f)).sp,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
 

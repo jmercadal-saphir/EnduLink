@@ -5,8 +5,12 @@ import android.content.ComponentName
 import android.content.Intent
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
+import android.os.Handler
+import android.os.Looper
 import android.service.notification.StatusBarNotification
 import com.oscar.endulink.bike.AndroidBikeKeysStorage
+import com.oscar.endulink.ride.PhoneCallMonitor
+import com.oscar.endulink.ride.RideInfoHub
 
 private data class AppNotificationStyle(
     val appName: String,
@@ -30,9 +34,27 @@ class EnduNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    private val callHandler = Handler(Looper.getMainLooper())
+    private val pendingCallEnd = Runnable { PhoneCallMonitor.onEnded() }
+
+    /** Llamadas: alimenta el aviso de llamada del TFT. Devuelve true si la notificación ya está tratada. */
+    private fun handleCallNotification(notification: Notification): Boolean {
+        val callSettings = RideInfoHub.current.settings
+        if (!callSettings.callBannerOnTft) return false
+        callHandler.removeCallbacks(pendingCallEnd)
+        val extras = notification.extras
+        val caller = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
+        // Android 12+ CallStyle: 1 = entrante, 2 = en curso, 3 = filtrando
+        val callType = extras?.getInt("android.callType", 0) ?: 0
+        // Las notificaciones de llamada en curso muestran un cronómetro; las de "sonando", no
+        val showsChronometer = extras?.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false) == true
+        val inCall = callType == 2 || (callType == 0 && showsChronometer)
+        if (inCall) PhoneCallMonitor.onAnswered(caller) else PhoneCallMonitor.onRinging(caller)
+        return true
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
-        if (!PhoneNotificationCenter.enabledOnTft) return
 
         val ownPkg = applicationContext?.packageName
         if (ownPkg != null && sbn.packageName == ownPkg && sbn.id == BikeForegroundService.NOTIFICATION_ID) {
@@ -43,6 +65,12 @@ class EnduNotificationListenerService : NotificationListenerService() {
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
         val isCall = notification.category == Notification.CATEGORY_CALL
+        if (isCall && handleCallNotification(notification)) return
+        // La app del teléfono también publica "llamada perdida": ya la mostramos con el aviso propio
+        if (notification.category == "missed_call" && RideInfoHub.current.settings.missedCallOnTft &&
+            RideInfoHub.current.settings.callBannerOnTft
+        ) return
+        if (!PhoneNotificationCenter.enabledOnTft) return
         if ((sbn.isOngoing || (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) && !isCall) {
             return
         }
@@ -93,6 +121,10 @@ class EnduNotificationListenerService : NotificationListenerService() {
         if (sbn == null) return
         if (sbn.notification?.category == Notification.CATEGORY_CALL) {
             PhoneNotificationCenter.dismissByKey(sbn.key)
+            // Al descolgar, el marcador a veces retira la notificación de "sonando" y publica otra de "en curso":
+            // esperamos un poco antes de dar la llamada por terminada.
+            callHandler.removeCallbacks(pendingCallEnd)
+            callHandler.postDelayed(pendingCallEnd, 1500)
         }
     }
 

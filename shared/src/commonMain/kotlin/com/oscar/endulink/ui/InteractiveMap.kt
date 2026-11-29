@@ -64,6 +64,7 @@ fun InteractiveMap(
     isOffGpxTrack: Boolean = false,
     isPickingOnMap: Boolean = false,
     displaySettings: AppDisplaySettings = AppDisplaySettings(),
+    nightFactor: Float = 0f,
     onSelectWaypoint: (GPXWaypoint) -> Unit = {},
     onSelectRoute: (GPXRoute) -> Unit = {},
     onSelectGroupMember: (GroupMember) -> Unit = {},
@@ -235,9 +236,8 @@ fun InteractiveMap(
                     onTransform = { pan, gestureZoom, gestureRotation ->
                         // 1. Al interactuar con el mapa, desbloqueamos inmediatamente el seguimiento GPS
                         if (pan.getDistance() > 0.5f || abs(gestureZoom - 1f) > 0.005f || abs(gestureRotation) > 0.3f) {
-                            if (controller.followMode.value != MapFollowMode.FREE) {
-                                controller.setFollowMode(MapFollowMode.FREE)
-                            }
+                            // Recuerda el modo anterior (para "Centrar") y arma el auto-centrado
+                            controller.onUserMapGesture()
                         }
 
                         // 2. Zoom táctil
@@ -328,6 +328,15 @@ fun InteractiveMap(
                     w = w,
                     h = h,
                     revision = tileRevision
+                )
+            }
+
+            // 1b. Modo noche automático: oscurece solo el mapa base (rutas, piloto y HUD quedan igual de visibles)
+            if (nightFactor > 0.005f) {
+                drawRect(
+                    color = Color(0xFF0A0602).copy(alpha = (nightFactor * 0.42f).coerceIn(0f, 0.42f)),
+                    topLeft = Offset(-w, -h),
+                    size = androidx.compose.ui.geometry.Size(w * 3f, h * 3f)
                 )
             }
 

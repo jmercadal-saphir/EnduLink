@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.datetime.Clock
 import kotlin.math.roundToInt
 
@@ -44,6 +46,15 @@ class EnduController {
     // Estado del Mapa
     private val _followMode = MutableStateFlow(MapFollowMode.FOLLOW)
     val followMode: StateFlow<MapFollowMode> = _followMode.asStateFlow()
+
+    /** Modo de seguimiento que había antes de mover el mapa con el dedo (al que vuelve "Centrar"). */
+    private var followModeBeforeGesture = MapFollowMode.FOLLOW
+    /** Última vez que el usuario movió el mapa con el dedo (para el auto-centrado). */
+    var lastMapGestureMs: Long = 0L
+        private set
+    /** True si el mapa se descentró por un gesto del usuario (no por buscar un destino, etc.). */
+    var autoRecenterArmed: Boolean = false
+        private set
 
     // Almacenamiento y Renderizado de Teselas
     val tileStore = TileStore()
@@ -305,6 +316,32 @@ class EnduController {
     // Compatibilidad para búsqueda
     val destination: StateFlow<SearchResultItem?> get() = _searchPin
 
+    /** Funciones de ruta v0.5.0 (tiempo, luz, viaje, progreso, voz, caída, botones, registros). */
+    val rideFeatures: RideFeaturesController by lazy { RideFeaturesController(this, scope) }
+
+    /** Aviso flotante breve en la parte superior del móvil (se oculta solo a los 3 s). */
+    fun showStatusBanner(message: String) {
+        _statusBannerMessage.value = message
+    }
+
+    /** El usuario ha movido/girado/hecho zoom en el mapa con el dedo. */
+    fun onUserMapGesture() {
+        val current = _followMode.value
+        if (current != MapFollowMode.FREE) {
+            followModeBeforeGesture = current
+            _followMode.value = MapFollowMode.FREE
+        }
+        lastMapGestureMs = Clock.System.now().toEpochMilliseconds()
+        autoRecenterArmed = true
+    }
+
+    /** Botón "Centrar": vuelve al modo en que estaba (centrado o rumbo arriba). */
+    fun recenterMap() {
+        autoRecenterArmed = false
+        setFollowMode(followModeBeforeGesture)
+        if (_mapZoom.value < 14.0) setZoom(15.5)
+    }
+
     init {
         // Cargar ajustes, waypoints y tracks GPX persistidos en almacenamiento local
         val savedSettings = SettingsStore.loadSettings()
@@ -353,6 +390,16 @@ class EnduController {
                     _tileRevision.value = _tileRevision.value + 1
                 }
             }
+        }
+
+        // Arrancar las funciones de ruta v0.5.0 (ya con los ajustes cargados)
+        rideFeatures
+        // Refrescar la vista previa del TFT al cambiar llamada, alarma de caída o avisos breves
+        scope.launch {
+            com.oscar.endulink.ride.RideInfoHub.state
+                .map { Triple(it.call, it.fallAlert, it.tftToast) }
+                .distinctUntilChanged()
+                .collect { if (_isBikeSheetOpen.value) refreshStaticPreview() }
         }
 
         // Auto-ocultar cualquier aviso flotante superior a los 3 segundos
@@ -562,6 +609,8 @@ class EnduController {
                         if (_isOffGpxTrack.value) _isOffGpxTrack.value = false
                     }
                 }
+                // Tiempo, luz, ordenador de viaje, progreso, pendiente, giros por voz y detección de caída
+                rideFeatures.onTelemetry(telemetry)
             }
         }
 
@@ -695,6 +744,7 @@ class EnduController {
     }
 
     fun stop() {
+        rideFeatures.onAppStop()
         groupManager.shutdown()
         locationProvider.stopTracking()
         stopBikeStream()
@@ -730,7 +780,10 @@ class EnduController {
 
     fun setFollowMode(mode: MapFollowMode) {
         _followMode.value = mode
+        // Cambio de modo hecho por la app (no por un gesto): el auto-centrado no debe saltar
+        autoRecenterArmed = false
         if (mode != MapFollowMode.FREE) {
+            followModeBeforeGesture = mode
             riderTelemetry.value.coordinate?.let { _mapCenter.value = it }
         }
         if (mode == MapFollowMode.FOLLOW_HEADING && riderTelemetry.value.hasValidHeading) {
@@ -1714,7 +1767,12 @@ class EnduController {
         encoder = enc
 
         val events = object : BikeEvents {
-            override fun log(line: String) = logBike(line)
+            override fun log(line: String) {
+                logBike(line)
+                rideFeatures.onBikeLog(line)
+            }
+            override fun input(input: BikeInput) = rideFeatures.onBikeInput(input)
+            override fun bikeMessage(command: UInt, body: ByteArray) = rideFeatures.onBikeMessage(command, body)
             override fun state(state: BikeState) {
                 _bikeState.value = state
                 if (state == BikeState.SHOWING || state == BikeState.GREETED || state == BikeState.CLOSED) {

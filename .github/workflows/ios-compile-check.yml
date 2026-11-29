@@ -1,0 +1,29 @@
+name: Comprobar compilación iOS (código compartido)
+
+# Solo se lanza a mano (Actions → "Comprobar compilación iOS" → Run workflow).
+# Compila el código Kotlin compartido para iPhone sin firmar nada ni necesitar secretos,
+# para verificar los cambios de iOS cuando se programa desde Windows.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-kotlin:
+    name: Compilar Kotlin para iOS (arm64)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Compilar código compartido para iOS
+        run: |
+          chmod +x gradlew
+          ./gradlew :shared:compileKotlinIosArm64 -PiosArm64Only=true --console=plain

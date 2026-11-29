@@ -18,6 +18,12 @@ import com.oscar.endulink.platform.TftNotificationTextLayout
 import com.oscar.endulink.platform.TftPhoneNotification
 import com.oscar.endulink.platform.getPlatformBatteryStatus
 import com.oscar.endulink.platform.withLock
+import com.oscar.endulink.ride.CallPhase
+import com.oscar.endulink.ride.DaylightCalculator
+import com.oscar.endulink.ride.PhoneCallMonitor
+import com.oscar.endulink.ride.RideInfo
+import com.oscar.endulink.ride.RideInfoHub
+import com.oscar.endulink.ride.TftInfoBox
 import com.oscar.endulink.tiles.MapLayer
 import com.oscar.endulink.tiles.TileCoord
 import com.oscar.endulink.tiles.TileMath
@@ -195,6 +201,18 @@ class CommonBikeMapScene(private val tileStore: TileStore) {
         isAntiAlias = true
     }
     private val notifIconPath = Path()
+    private val nightPaint = Paint().apply {
+        style = PaintingStyle.Fill
+    }
+    private val rideFillPaint = Paint().apply {
+        style = PaintingStyle.Fill
+        isAntiAlias = true
+    }
+    private val rideStrokePaint = Paint().apply {
+        style = PaintingStyle.Stroke
+        strokeCap = StrokeCap.Round
+        isAntiAlias = true
+    }
 
     private var lastBatteryCheckMs: Long = 0L
     private var cachedBatteryStatus: BatteryStatus = BatteryStatus()
@@ -436,7 +454,10 @@ class CommonBikeMapScene(private val tileStore: TileStore) {
             ?: activeRoute?.points?.firstOrNull()?.coordinate
             ?: GeoCoord(40.4168, -3.7038)
 
-        val zoom = config.resolveEffectiveZoom(rider.speedKmh)
+        // Datos de las funciones de ruta v0.5.0 (tiempo, luz, progreso, llamadas, botones...)
+        val ride = RideInfoHub.current
+        val nowMs = Clock.System.now().toEpochMilliseconds()
+        val zoom = (config.resolveEffectiveZoom(rider.speedKmh) + ride.tftZoomOffset).coerceIn(5, 18)
 
         val heading = if (config.orientation == "north") {
             0.0
@@ -511,6 +532,12 @@ class CommonBikeMapScene(private val tileStore: TileStore) {
                     }
                 }
             }
+        }
+
+        // 3b. Modo noche automático: oscurece las teselas muy poco a poco (las rutas y el HUD se pintan encima)
+        if (ride.nightFactor > 0.005f) {
+            nightPaint.color = Color(10, 6, 2, (ride.nightFactor * 0.42f * 255f).toInt().coerceIn(0, 110))
+            canvas.drawRect(-w * 2f, -h * 2f, w * 2f, h * 2f, nightPaint)
         }
 
         // 4. Polilíneas de rutas y flechas de sentido (sin asignaciones por frame)
@@ -741,10 +768,11 @@ class CommonBikeMapScene(private val tileStore: TileStore) {
         // 7. HUD Altitud (Esquina inferior derecha, siempre visible aunque haya enlace o ruta)
         val altLblSize = 10.5f * scale * ts
         val altValSize = 15.5f * scale * ts
-        val altValStr = "${rider.altitudeM.toInt()} M"
+        // Dato configurable del recuadro (Ajustes → Ruta y navegación, o botón del manillar)
+        val (infoLabel, altValStr) = tftInfoBoxContent(ride, rider, nowMs)
         val infoWidth = maxOf(
             146f * scale * (1f + (ts - 1f) * 0.35f),
-            24f * scale + maxOf(TftVectorText.measureText("ALTITUD", altLblSize), TftVectorText.measureText(altValStr, altValSize))
+            24f * scale + maxOf(TftVectorText.measureText(infoLabel, altLblSize), TftVectorText.measureText(altValStr, altValSize))
         )
         val infoHeight = 58f * scale * boxGrowth
         val infoLeft = w - infoWidth - 14f * scale
@@ -756,7 +784,7 @@ class CommonBikeMapScene(private val tileStore: TileStore) {
 
         TftVectorText.drawText(
             canvas = canvas,
-            text = "ALTITUD",
+            text = infoLabel,
             x = infoLeft + 12f * scale,
             y = infoTop + 20f * scale * boxGrowth,
             size = altLblSize,
@@ -877,6 +905,33 @@ class CommonBikeMapScene(private val tileStore: TileStore) {
             strokeW = 1.9f * scale * ts
         )
 
+        // 8b. Temperatura actual (a la izquierda de la hora)
+        var topRowLeft = clockLeft
+        val tftWeather = ride.weather?.takeIf { ride.settings.showWeather && it.ageMinutes(nowMs) < 3 * 60 }
+        if (tftWeather != null) {
+            val tempStr = "${tftWeather.roundedTemp}°"
+            val tempW = maxOf(52f * scale, TftVectorText.measureText(tempStr, clockTextSize) + 18f * scale)
+            val tempRight = clockLeft - 8f * scale
+            val tempLeft = tempRight - tempW
+            canvas.drawRoundRect(tempLeft, battTop, tempRight, battBottom, rBatt, rBatt, hudCardPaint)
+            canvas.drawRoundRect(tempLeft, battTop, tempRight, battBottom, rBatt, rBatt, hudBorderPaint)
+            val tempColor = when {
+                tftWeather.temperatureC <= 3.0 -> Color(100, 200, 255)
+                tftWeather.temperatureC >= 32.0 -> Color(255, 140, 60)
+                else -> Color.White
+            }
+            TftVectorText.drawText(
+                canvas = canvas,
+                text = tempStr,
+                x = tempLeft + (tempW - TftVectorText.measureText(tempStr, clockTextSize)) * 0.5f,
+                y = pillBaselineY,
+                size = clockTextSize,
+                color = tempColor,
+                strokeW = 1.9f * scale * ts
+            )
+            topRowLeft = tempLeft
+        }
+
         // 9. HUD Resumen de Enlace / Ruta / GPX (Esquina superior izquierda, sin instrucciones de giro)
         val hasRoadTiming = remainingKm != null && remainingKm > 0.0 && remainingMinutes != null
         val hasGpxRemaining = !hasRoadTiming && remainingKm != null && (remainingKm > 0.0 || routeTypeLabel == "TRACK")
@@ -888,6 +943,10 @@ class CommonBikeMapScene(private val tileStore: TileStore) {
                 val kmStr = "${(remainingKm * 10.0).roundToInt() / 10.0} KM"
                 val durStr = formatTftDuration(remainingMinutes)
                 "$kind - LLEGADA $etaStr" to "$kmStr - $durStr"
+            } else if (ride.progress != null) {
+                // Con la barra de progreso: "20/100 KM - 20%"
+                val p = ride.progress
+                "GPX - PROGRESO" to "${p.formatKm(p.doneKm)}/${p.formatKm(p.totalKm)} KM - ${p.percent}%"
             } else {
                 val kmStr = "${((remainingKm ?: 0.0) * 10.0).roundToInt() / 10.0} KM"
                 "GPX - RESTAN" to kmStr
@@ -896,7 +955,7 @@ class CommonBikeMapScene(private val tileStore: TileStore) {
             val navTopSize = 9.5f * scale * ts
             val navMainSize = 12.5f * scale * ts
             val navLeft = 14f * scale
-            val maxNavRight = clockLeft - 10f * scale
+            val maxNavRight = topRowLeft - 10f * scale
             val desiredW = maxOf(
                 (if (hasRoadTiming) 244f else 156f) * scale,
                 maxOf(TftVectorText.measureText(topLbl, navTopSize), TftVectorText.measureText(mainVal, navMainSize)) + 24f * scale
@@ -1127,10 +1186,210 @@ class CommonBikeMapScene(private val tileStore: TileStore) {
             }
         }
 
+        // 9f. Funciones de ruta v0.5.0: progreso, luz, lluvia, pendiente, llamadas, avisos y alarma de caída
+        val offTrackWarningShown = config.showGpxOffTrackWarning && gpxOffTrackMeters != null && gpxOffTrackMeters >= gpxWarnThreshold
+        val groupBadgeShown = groupActiveCount > 0 && config.showGroupHudBadgeOnTft
+        drawRideOverlays(
+            canvas = canvas,
+            w = w,
+            h = h,
+            scale = scale,
+            ts = ts,
+            ride = ride,
+            nowMs = nowMs,
+            rightStackTop = (if (groupBadgeShown) grpBottom else battBottom) + 6f * scale,
+            bannerTop = maxOf(navBottom, battBottom, alertBannerBottomPx) + 8f * scale,
+            bottomSlotLeft = speedRight + 10f * scale,
+            bottomSlotRight = infoLeft - 10f * scale,
+            bottomSlotFree = !offTrackWarningShown,
+            boxGrowth = boxGrowth
+        )
+
         // 10. BlackEdges (4px arriba y abajo requeridos por Carbit EasyConn)
         val edgePx = (4f * scale).coerceAtLeast(2f)
         canvas.drawRect(0f, 0f, w, edgePx, blackEdgePaint)
         canvas.drawRect(0f, h - edgePx, w, h, blackEdgePaint)
+    }
+
+    /** Contenido del recuadro inferior derecho según el ajuste elegido. */
+    private fun tftInfoBoxContent(ride: RideInfo, rider: RiderTelemetry, nowMs: Long): Pair<String, String> {
+        return when (ride.settings.tftInfoBox) {
+            TftInfoBox.ALTITUDE -> "ALTITUD" to "${rider.altitudeM.toInt()} M"
+            TftInfoBox.TRIP_KM -> "PARCIAL" to "${(ride.trip.distanceKm * 10.0).roundToInt() / 10.0} KM"
+            TftInfoBox.AVG_SPEED -> "MEDIA" to "${ride.trip.avgMovingKmh.roundToInt()} KM/H"
+            TftInfoBox.DAYLIGHT -> {
+                val mins = ride.daylight?.daylightMinutesLeft
+                "LUZ" to if (mins != null) DaylightCalculator.formatRemainingTft(mins) else "NOCHE"
+            }
+            TftInfoBox.TEMPERATURE -> {
+                val w = ride.weather?.takeIf { it.ageMinutes(nowMs) < 3 * 60 }
+                "TEMP" to (w?.let { "${it.roundedTemp}°" } ?: "--")
+            }
+        }
+    }
+
+    private fun drawRidePill(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, radius: Float, bg: Color, border: Color?) {
+        rideFillPaint.color = bg
+        canvas.drawRoundRect(left, top, right, bottom, radius, radius, rideFillPaint)
+        if (border != null) {
+            rideStrokePaint.color = border
+            rideStrokePaint.strokeWidth = (bottom - top) * 0.05f
+            canvas.drawRoundRect(left, top, right, bottom, radius, radius, rideStrokePaint)
+        }
+    }
+
+    private fun lerpColor(a: Color, b: Color, t: Float): Color {
+        val f = t.coerceIn(0f, 1f)
+        return Color(
+            red = a.red + (b.red - a.red) * f,
+            green = a.green + (b.green - a.green) * f,
+            blue = a.blue + (b.blue - a.blue) * f,
+            alpha = 1f
+        )
+    }
+
+    private fun drawRideOverlays(
+        canvas: Canvas,
+        w: Float,
+        h: Float,
+        scale: Float,
+        ts: Float,
+        ride: RideInfo,
+        nowMs: Long,
+        rightStackTop: Float,
+        bannerTop: Float,
+        bottomSlotLeft: Float,
+        bottomSlotRight: Float,
+        bottomSlotFree: Boolean,
+        boxGrowth: Float
+    ) {
+        val s = ride.settings
+
+        // a) Barra de progreso del track arriba del todo
+        ride.progress?.let { p ->
+            val x0 = 14f * scale
+            val x1 = w - 14f * scale
+            val y = 8f * scale
+            val doneX = x0 + (x1 - x0) * p.fraction
+            rideStrokePaint.strokeWidth = 3f * scale
+            rideStrokePaint.color = Color(80, 88, 100, 230)
+            canvas.drawLine(Offset(x0, y), Offset(x1, y), rideStrokePaint)
+            rideStrokePaint.color = Color(255, 107, 0)
+            canvas.drawLine(Offset(x0, y), Offset(doneX, y), rideStrokePaint)
+            rideStrokePaint.strokeWidth = 2f * scale
+            for (m in p.markers) {
+                val mx = x0 + (x1 - x0) * m.fraction
+                rideStrokePaint.color = Color(m.argb)
+                canvas.drawLine(Offset(mx, y - 3f * scale), Offset(mx, y + 3f * scale), rideStrokePaint)
+            }
+            rideFillPaint.color = Color.White
+            canvas.drawCircle(Offset(doneX, y), 4.2f * scale, rideFillPaint)
+            rideStrokePaint.color = if (p.isOffTrack) Color(255, 214, 10) else Color(255, 107, 0)
+            rideStrokePaint.strokeWidth = 1.8f * scale
+            canvas.drawCircle(Offset(doneX, y), 4.2f * scale, rideStrokePaint)
+        }
+
+        // b) Columna derecha: en llamada, luz que queda, lluvia
+        val pillH = 26f * scale * (1f + (ts - 1f) * 0.4f)
+        val pillText = 10.5f * scale * ts
+        val pillRight = w - 14f * scale
+        var stackY = rightStackTop
+        fun rightPill(text: String, textColor: Color, bg: Color, border: Color?) {
+            val tw = TftVectorText.measureText(text, pillText)
+            val left = pillRight - tw - 18f * scale
+            drawRidePill(canvas, left, stackY, pillRight, stackY + pillH, 8f * scale, bg, border)
+            TftVectorText.drawText(canvas, text, left + 9f * scale, stackY + pillH * 0.5f + pillText * 0.38f, pillText, textColor, 1.6f * scale * ts)
+            stackY += pillH + 5f * scale
+        }
+
+        val call = ride.call
+        if (s.callBannerOnTft && s.inCallTimerOnTft && call.phase == CallPhase.IN_CALL) {
+            rightPill("EN LLAMADA ${PhoneCallMonitor.formatDuration(call.inCallSinceMs, nowMs)}", Color.White, Color(25, 120, 55, 235), null)
+        }
+        val daylight = ride.daylight
+        if (s.showDaylight && daylight != null && daylight.isWarning) {
+            val mins = daylight.minutesToSunset ?: 0
+            val color = lerpColor(Color.White, Color(255, 176, 32), daylight.warningProgress)
+            rightPill(if (mins > 0) "LUZ ${DaylightCalculator.formatRemainingTft(mins)}" else "ANOCHECE", color, Color(22, 26, 34, 225), Color(48, 54, 61, 160))
+        }
+        val weather = ride.weather
+        if (s.showRainWarning && weather != null && weather.ageMinutes(nowMs) <= 90) {
+            weather.rainEtaAt(nowMs)?.takeIf { it <= 120 }?.let { eta ->
+                rightPill(if (eta <= 0) "LLUVIA" else "LLUVIA ${eta}M", Color(120, 190, 255), Color(22, 26, 34, 225), Color(10, 132, 255, 200))
+            }
+        }
+
+        // c) Pendiente que viene (franja inferior central, si no está el aviso de fuera del track)
+        ride.slope?.let { slope ->
+            if (bottomSlotFree && bottomSlotRight > bottomSlotLeft + 110f * scale) {
+                val sh = 40f * scale * boxGrowth
+                val top = h - sh - 14f * scale
+                val bg = if (slope.isUphill) Color(170, 100, 0, 240) else Color(0, 90, 170, 240)
+                drawRidePill(canvas, bottomSlotLeft, top, bottomSlotRight, top + sh, 10f * scale, bg, Color(255, 255, 255, 120))
+                val txtSize = 12.5f * scale * ts.coerceAtMost(1.25f)
+                val txt = slope.tftText
+                val tw = TftVectorText.measureText(txt, txtSize)
+                TftVectorText.drawText(canvas, txt, (bottomSlotLeft + bottomSlotRight - tw) * 0.5f, top + sh * 0.5f + txtSize * 0.38f, txtSize, Color.White, 1.9f * scale)
+            }
+        }
+
+        // d) Llamada entrante (se queda mientras suena) y llamada perdida
+        val bannerLeft = 14f * scale
+        val bannerRight = w - 14f * scale
+        if (s.callBannerOnTft && call.phase == CallPhase.RINGING) {
+            val bh = 62f * scale
+            val pulse = ((nowMs / 500L) % 2L == 0L)
+            drawRidePill(canvas, bannerLeft, bannerTop, bannerRight, bannerTop + bh, 12f * scale, Color(20, 130, 55, 248), if (pulse) Color.White else Color(140, 255, 170))
+            val l1 = 11f * scale
+            val l2 = 17f * scale
+            TftVectorText.drawText(canvas, "LLAMADA ENTRANTE", bannerLeft + 14f * scale, bannerTop + 20f * scale, l1, Color(200, 255, 210), 1.6f * scale)
+            val name = TftNotificationTextLayout.truncateToWidth(
+                call.callerName?.takeIf { it.isNotBlank() } ?: "LLAMANDO...",
+                bannerRight - bannerLeft - 28f * scale
+            ) { TftVectorText.measureText(it, l2) }
+            TftVectorText.drawText(canvas, name, bannerLeft + 14f * scale, bannerTop + bh - 12f * scale, l2, Color.White, 2.4f * scale)
+        } else if (s.callBannerOnTft && s.missedCallOnTft) {
+            PhoneCallMonitor.visibleMissed(call, nowMs)?.let { from ->
+                val bh = 50f * scale
+                drawRidePill(canvas, bannerLeft, bannerTop, bannerRight, bannerTop + bh, 12f * scale, Color(150, 30, 30, 245), Color(255, 120, 110))
+                val l1 = 10.5f * scale
+                val l2 = 14f * scale
+                TftVectorText.drawText(canvas, "LLAMADA PERDIDA", bannerLeft + 14f * scale, bannerTop + 18f * scale, l1, Color(255, 200, 195), 1.5f * scale)
+                val name = TftNotificationTextLayout.truncateToWidth(from, bannerRight - bannerLeft - 28f * scale) { TftVectorText.measureText(it, l2) }
+                TftVectorText.drawText(canvas, name, bannerLeft + 14f * scale, bannerTop + bh - 10f * scale, l2, Color.White, 2f * scale)
+            }
+        }
+
+        // e) Confirmación breve de botones del manillar / batería / "ESTOY BIEN"
+        ride.tftToast?.takeIf { it.isActive(nowMs) }?.let { toast ->
+            val size = 17f * scale * ts.coerceAtMost(1.25f)
+            val tw = TftVectorText.measureText(toast.text, size)
+            val bw = tw + 36f * scale
+            val bh = 46f * scale
+            val left = (w - bw) * 0.5f
+            val top = h * 0.40f
+            drawRidePill(canvas, left, top, left + bw, top + bh, 12f * scale, Color(22, 26, 34, 240), Color(toast.argb))
+            TftVectorText.drawText(canvas, toast.text, left + 18f * scale, top + bh * 0.5f + size * 0.38f, size, Color.White, 2.4f * scale)
+        }
+
+        // f) Alarma de caída (por encima de todo)
+        ride.fallAlert?.let { alert ->
+            val bw = (w - 60f * scale).coerceAtMost(460f * scale)
+            val bh = 150f * scale
+            val left = (w - bw) * 0.5f
+            val top = (h - bh) * 0.45f
+            val flash = ((nowMs / 400L) % 2L == 0L)
+            drawRidePill(canvas, left, top, left + bw, top + bh, 16f * scale, if (flash) Color(200, 20, 30, 250) else Color(150, 10, 20, 250), Color.White)
+            val t1 = 20f * scale
+            val t2 = 12f * scale
+            val t3 = 34f * scale
+            val line1 = "¿CAIDA?"
+            val line2 = "TOCA LA PANTALLA PARA CANCELAR"
+            val line3 = "${alert.secondsLeft}"
+            TftVectorText.drawText(canvas, line1, left + (bw - TftVectorText.measureText(line1, t1)) * 0.5f, top + 34f * scale, t1, Color.White, 3f * scale)
+            TftVectorText.drawText(canvas, line2, left + (bw - TftVectorText.measureText(line2, t2)) * 0.5f, top + 62f * scale, t2, Color.White, 1.8f * scale)
+            TftVectorText.drawText(canvas, line3, left + (bw - TftVectorText.measureText(line3, t3)) * 0.5f, top + bh - 22f * scale, t3, Color.White, 4f * scale)
+        }
     }
 
     private fun drawPhoneNotificationBanner(
@@ -2089,6 +2348,14 @@ internal object TftVectorText {
                 p.lineTo(xm, y1)
                 p.moveTo(x1 - w * 0.2f, y1 - h * 0.08f)
                 p.lineTo(x1 - w * 0.15f, y1)
+            }
+            '°' -> {
+                // Símbolo de grados: cuadradito arriba (la fuente vectorial es de trazos rectos)
+                p.moveTo(x0 + w * 0.15f, y0)
+                p.lineTo(x0 + w * 0.6f, y0)
+                p.lineTo(x0 + w * 0.6f, y0 + h * 0.36f)
+                p.lineTo(x0 + w * 0.15f, y0 + h * 0.36f)
+                p.close()
             }
         }
     }

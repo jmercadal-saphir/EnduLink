@@ -3,6 +3,11 @@ package com.oscar.endulink.trail
 import com.oscar.endulink.bike.BikeMapConfig
 import com.oscar.endulink.bike.BikeQr
 import com.oscar.endulink.group.GroupConfig
+import com.oscar.endulink.ride.BikeButtonSettings
+import com.oscar.endulink.ride.DiagnosticsSettings
+import com.oscar.endulink.ride.FallDetectionSettings
+import com.oscar.endulink.ride.RideSettings
+import com.oscar.endulink.ride.VoiceSettings
 import com.oscar.endulink.tiles.MapLayer
 import com.oscar.endulink.tiles.PlatformPaths
 import com.oscar.endulink.tiles.TileDiskStorage
@@ -111,14 +116,23 @@ data class AppDisplaySettings(
     val gpxOffTrackThresholdMeters: Int = 35,
     val keepScreenOnMode: KeepScreenOnMode = KeepScreenOnMode.OFF,
     val hudLayout: HudButtonsLayout = HudButtonsLayout(),
-    val bugRelayWebhookUrl: String = ""
+    val bugRelayWebhookUrl: String = "",
+    val ride: RideSettings = RideSettings(),
+    val voice: VoiceSettings = VoiceSettings(),
+    val fall: FallDetectionSettings = FallDetectionSettings(),
+    val bikeButtons: BikeButtonSettings = BikeButtonSettings(),
+    val diagnostics: DiagnosticsSettings = DiagnosticsSettings(),
+    val lastSeenChangelogVersion: String = ""
 ) {
     fun normalized(): AppDisplaySettings = copy(
         hudFontScale = hudFontScale.coerceIn(0.9f, 1.8f),
         tftHudFontScale = tftHudFontScale.coerceIn(1.0f, 1.4f),
         trackStrokeScale = trackStrokeScale.coerceIn(0.75f, 1.5f),
         gpxOffTrackThresholdMeters = gpxOffTrackThresholdMeters.coerceIn(20, 200),
-        hudLayout = hudLayout.normalized()
+        hudLayout = hudLayout.normalized(),
+        ride = ride.normalized(),
+        voice = voice.normalized(),
+        fall = fall.normalized()
     )
 }
 

@@ -45,7 +45,7 @@ android {
         val envVersionName = project.findProperty("appVersionName") as? String
         val envVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull()
 
-        val resolvedVersionName = envVersionName ?: "0.4.0"
+        val resolvedVersionName = envVersionName ?: "0.5.0"
         val isTestBuild = (project.findProperty("isTestBuild") as? String)?.toBooleanStrictOrNull()
             ?: resolvedVersionName.contains("-")
         val baseVersion = resolvedVersionName.substringBefore("-")

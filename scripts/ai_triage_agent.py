@@ -12,7 +12,7 @@ Agente IA de triaje automático de reportes de bugs y mejoras para EnduLink:
    - Hipótesis de causa raíz y Plan de solución (archivos y pasos concretos)
    - Mensaje original íntegro del usuario
    - Diagnóstico, ubicación en mapa y logs adjuntos
-4. Envía callback al Web App de Google Apps Script (si está configurado) para mandar el email a laitaodev@gmail.com.
+4. Envía callback al Web App de Google Apps Script (si está configurado) para mandar el email a NOTIFY_EMAIL.
 """
 
 import difflib
@@ -22,7 +22,7 @@ import re
 import urllib.error
 import urllib.request
 
-REPO = os.environ.get("GITHUB_REPOSITORY", "laita-dev/EnduLink")
+REPO = os.environ.get("GITHUB_REPOSITORY", "jmercadal-saphir/EnduLink")
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 SECRET_RELAY_URL = os.environ.get("BUG_RELAY_WEBHOOK_URL", "").strip()
