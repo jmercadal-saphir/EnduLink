@@ -1,0 +1,5 @@
+node_modules/
+*/shots/
+*.pdf
+.manual.html
+revision/

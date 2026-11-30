@@ -1,0 +1,9 @@
+{
+  "name": "endulink-manual-captura",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "marked": "^18.1.0",
+    "playwright-core": "^1.63.0"
+  }
+}
